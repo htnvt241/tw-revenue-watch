@@ -28,6 +28,7 @@ TABLE = "https://mopsov.twse.com.tw/nas/t21/{market}/t21sc03_{y}_{m}_{kind}.html
 NEWS = "https://mopsov.twse.com.tw/mops/web/t05sr01_1"
 PAGES = [(m, k) for m in ("sii", "otc") for k in (0, 1)]
 BLOCK = ("因為安全性考量", "THIS PAGE CAN NOT BE ACCESSED", "Access Denied")
+NEWS_ROW = r"<tr class='(?:even|odd)'>"
 FMT = "%Y-%m-%d %H:%M"
 
 
@@ -134,7 +135,8 @@ def main():
         time.sleep(2)
     s, t, _ = get(NEWS, "utf-8")
     news = parse_news(t)
-    print(f"{ym}：{len(rows)} 家，各頁 {status}，Last-Modified {lm}；即時重訊 {s}，含營收 {len(news)} 筆")
+    print(f"{ym}：{len(rows)} 家，各頁 {status}，Last-Modified {lm}；"
+          f"即時重訊 {s}，共 {len(re.findall(NEWS_ROW, t))} 筆，含營收 {len(news)} 筆")
     if dry:
         print("試跑，不存檔")
         return 0 if len(rows) > 1500 and s == "ok" else 1
