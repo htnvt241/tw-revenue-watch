@@ -1,0 +1,35 @@
+# 主要由 cron-job.org 每 30 分鐘觸發（workflow_dispatch，準時）；下面的 schedule 只是備援，GitHub 排程常延遲或漏跑。
+# 觀察期間（2027/1/1～1/15）以外執行＝試跑，不存檔。
+name: watch
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["watch.py", "tests/**", ".github/workflows/watch.yml"]
+  schedule:
+    - cron: "17 * 1-15 1 *"
+permissions:
+  contents: write
+concurrency:
+  group: watch
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tests
+      - run: python watch.py
+      - name: 存回紀錄
+        run: |
+          git config user.name "revenue-watch-bot"
+          git config user.email "revenue-watch-bot@users.noreply.github.com"
+          for f in data REPORT.md; do [ -e "$f" ] && git add "$f"; done; true
+          git diff --cached --quiet && exit 0
+          git commit -m "觀察 $(TZ=Asia/Taipei date '+%Y/%m/%d %H:%M')"
+          git pull --rebase
+          git push
