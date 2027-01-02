@@ -69,22 +69,26 @@ def parse_news(t):
     return out
 
 
-def merge(st, now, status, rows, lm, news):
-    """併入這次觀察。只有 4 頁都讀成功（或 404）時，才用來判斷「第一次出現」，避免把讀取失敗誤認成還沒公布"""
-    ok = all(s in ("ok", "none") for s in status.values())
-    if ok:
-        prev = st["last_ok"]
-        for c, v in rows.items():
+def merge(st, now, status, pages, lm, news):
+    """併入這次觀察。每一頁分開判斷：某頁讀取失敗，只影響那一頁的公司，避免把讀取失敗誤認成還沒公布"""
+    last = st.setdefault("page_ok", {})                       # 各頁上次成功讀取的時間
+    for pg, s in status.items():
+        if s not in ("ok", "none"):
+            continue
+        for c, v in pages.get(pg, {}).items():
             if c not in st["first"]:
-                st["first"][c] = [prev, now, v]          # 出現在「上次成功觀察」和「這次」之間
+                st["first"][c] = [last.get(pg, st["last_ok"]), now, v]   # 出現在「這一頁上次成功」和「這次」之間
                 st["value"][c] = v
             elif v != st["value"][c]:
                 st["changed"].append([c, now, st["value"][c], v])
                 st["value"][c] = v
+        last[pg] = now
+    ok = all(s in ("ok", "none") for s in status.values())
+    if ok:
         st["last_ok"] = now
     known = {(n[0], n[1]) for n in st["news"]}
     st["news"] += [n for n in news if (n[0], n[1]) not in known]
-    st["runs"].append([now, len(rows), ok, {k: v for k, v in status.items() if v != "ok"}, lm])
+    st["runs"].append([now, sum(map(len, pages.values())), ok, {k: v for k, v in status.items() if v != "ok"}, lm])
 
 
 def roc(s):
@@ -97,7 +101,7 @@ def report(st):
     runs, first = st["runs"], st["first"]
     seen = [(c, a, b) for c, (a, b, _) in first.items() if a]     # 第一次觀察就在的，不知道實際時間，不算
     L = [f"# {MONTH[:4]} 年 {int(MONTH[4:])} 月營收：彙總表更新時間觀察", "",
-         f"最後更新：{runs[-1][0]}（台灣時間）。觀察 {len(runs)} 次，其中讀取失敗 {sum(not r[2] for r in runs)} 次。",
+         f"最後更新：{runs[-1][0]}（台灣時間）。觀察 {len(runs)} 次，其中至少一頁讀取失敗 {sum(not r[2] for r in runs)} 次。",
          f"目前彙總表 {len(st['value'])} 家；第一次觀察時就已存在 {len(first) - len(seen)} 家（不知道實際出現時間，不列入下表）。",
          f"事後更正 {len(st['changed'])} 次。", "", "## 新出現家數（依時段）", "", "| 日期 | 時段 | 家數 |", "|---|---|---|"]
     cnt = {}
@@ -124,25 +128,30 @@ def main():
     if dry:                                                        # 試跑用已經公布完的月份，確認抓得到
         k = now.year * 12 + now.month - 2
         ym = f"{k // 12}{k % 12 + 1:02d}"
-    rows, status, lm = {}, {}, {}
+    pages, status, lm = {}, {}, {}
     for market, kind in PAGES:
-        s, t, mod = get(TABLE.format(market=market, y=int(ym[:4]) - 1911, m=int(ym[4:]), kind=kind), "cp950")
+        for attempt in range(2):                                   # 連線失敗時隔 10 秒再試一次
+            s, t, mod = get(TABLE.format(market=market, y=int(ym[:4]) - 1911, m=int(ym[4:]), kind=kind), "cp950")
+            if s in ("ok", "none"):
+                break
+            time.sleep(10)
         page = parse_table(t)
         if s == "ok" and t and not page and "查無" not in t and "無符合" not in t:
             s = "讀不到公司"
         status[f"{market}_{kind}"], lm[f"{market}_{kind}"] = s, mod
-        rows.update(page)
+        pages[f"{market}_{kind}"] = page
         time.sleep(2)
+    count = sum(map(len, pages.values()))
     s, t, _ = get(NEWS, "utf-8")
     news = parse_news(t)
-    print(f"{ym}：{len(rows)} 家，各頁 {status}，Last-Modified {lm}；"
+    print(f"{ym}：{count} 家，各頁 {status}，Last-Modified {lm}；"
           f"即時重訊 {s}，共 {len(re.findall(NEWS_ROW, t))} 筆，含營收 {len(news)} 筆")
     if dry:
         print("試跑，不存檔")
-        return 0 if len(rows) > 1500 and s == "ok" else 1
+        return 0 if count > 1500 and s == "ok" else 1
     st = json.loads(OUT.read_text(encoding="utf-8")) if OUT.exists() else {
         "month": MONTH, "last_ok": None, "first": {}, "value": {}, "changed": [], "news": [], "runs": []}
-    merge(st, now.strftime(FMT), status, rows, lm, news)
+    merge(st, now.strftime(FMT), status, pages, lm, news)
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(st, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     REPORT.write_text(report(st), encoding="utf-8")
